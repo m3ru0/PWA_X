@@ -13,6 +13,10 @@
     input[type="text"] { flex: 1; background: #1a1e24; color: #fff; }
     button { background: #1d9bf0; color: #fff; font-weight: bold; cursor: pointer; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .folder-box { background: #15191f; border: 1px solid #262c36; padding: 12px; border-radius: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .folder-info { font-size: 13px; color: #c9d1d9; }
+    .folder-name { color: #00ba7c; font-weight: bold; }
+    .btn-folder { background: #262b33; color: #fff; font-size: 13px; padding: 9px 12px; }
     .btn-all { width: 100%; background: #00ba7c; padding: 14px; font-size: 15px; margin-bottom: 12px; }
     .btn-sec { background: #262b33; color: #ccc; font-size: 13px; padding: 8px 12px; }
     .status { background: #15191f; padding: 12px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; border-left: 3px solid #1d9bf0; }
@@ -30,13 +34,22 @@
   </style>
 </head>
 <body>
-  <!-- Aviso rápido al compartir desde X -->
   <div id="quickToast" class="quick-toast">
     <h1>✓ Guardado en cola</h1>
-    <p id="toastSub" style="color:#aaa;">Volviendo a X...</p>
+    <p style="color:#aaa;">Volviendo a X...</p>
   </div>
 
   <h2>X Cola Saver</h2>
+
+  <!-- Selector de carpeta nativa (File System Access API) -->
+  <div class="folder-box">
+    <div class="folder-info">
+      Carpeta destino:<br>
+      <span id="folderLabel" class="folder-name">Ninguna seleccionada (usará Download)</span>
+    </div>
+    <button id="btnPickFolder" class="btn-folder" type="button">Elegir carpeta</button>
+  </div>
+
   <div class="row">
     <input type="text" id="urlInput" placeholder="Pega enlace de X / Twitter...">
     <button id="btnAdd">Añadir</button>
@@ -57,12 +70,105 @@
     }
 
     const STORAGE_KEY = 'x_queue_v1';
+    const DB_NAME = 'x_saver_fs_db';
+    const STORE_NAME = 'handles';
+    const HANDLE_KEY = 'target_dir';
+
     const statusEl = document.getElementById('status');
     const urlInput = document.getElementById('urlInput');
     const queueListEl = document.getElementById('queueList');
     const btnDownloadAll = document.getElementById('btnDownloadAll');
     const totalCountEl = document.getElementById('totalCount');
+    const folderLabelEl = document.getElementById('folderLabel');
+    const btnPickFolder = document.getElementById('btnPickFolder');
 
+    let savedDirHandle = null;
+
+    // --- IndexedDB para guardar el permiso de carpeta ---
+    function openFsDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function storeDirHandle(handle) {
+      const db = await openFsDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(handle, HANDLE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function loadDirHandle() {
+      const db = await openFsDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(HANDLE_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function ensureWritePermission(handle, askIfNeeded = true) {
+      if (!handle) return false;
+      const opts = { mode: 'readwrite' };
+      if ((await handle.queryPermission(opts)) === 'granted') return true;
+      if (askIfNeeded && (await handle.requestPermission(opts)) === 'granted') return true;
+      return false;
+    }
+
+    async function initFolderState() {
+      if (!('showDirectoryPicker' in window)) {
+        folderLabelEl.textContent = 'API de carpetas no soportada aquí (usará Download)';
+        btnPickFolder.style.display = 'none';
+        return;
+      }
+      try {
+        savedDirHandle = await loadDirHandle();
+        if (savedDirHandle) {
+          const ok = await ensureWritePermission(savedDirHandle, false);
+          folderLabelEl.textContent = ok
+            ? `📁 ${savedDirHandle.name} (Activa)`
+            : `📁 ${savedDirHandle.name} (Toca "Elegir carpeta" para re-autorizar)`;
+        }
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+
+    btnPickFolder.addEventListener('click', async () => {
+      if (!('showDirectoryPicker' in window)) {
+        statusEl.textContent = 'Este navegador no soporta showDirectoryPicker.';
+        return;
+      }
+      try {
+        // Si ya existía una carpeta pero pedía permiso, intenta primero re-autorizarla
+        if (savedDirHandle) {
+          const reauth = await ensureWritePermission(savedDirHandle, true);
+          if (reauth) {
+            folderLabelEl.textContent = `📁 ${savedDirHandle.name} (Activa)`;
+            statusEl.textContent = `Permiso renovado para la carpeta "${savedDirHandle.name}".`;
+            return;
+          }
+        }
+        const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        savedDirHandle = handle;
+        await storeDirHandle(handle);
+        folderLabelEl.textContent = `📁 ${handle.name} (Activa)`;
+        statusEl.textContent = `Carpeta "${handle.name}" vinculada correctamente.`;
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          statusEl.textContent = `No se pudo abrir esa carpeta (${err.message}). Prueba seleccionando directamente la subcarpeta "Por ordenar".`;
+        }
+      }
+    });
+
+    // --- Cola de enlaces ---
     function extractXUrl(raw) {
       if (!raw) return null;
       const match = raw.match(/https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/[^\s?]+/i);
@@ -94,13 +200,6 @@
         saveQueue(list);
       }
       return cleanUrl;
-    }
-
-    function toggleDownloaded(url, state) {
-      const list = getQueue().map(item =>
-        item.url === url ? { ...item, downloaded: state } : item
-      );
-      saveQueue(list);
     }
 
     function removeItem(url) {
@@ -143,6 +242,35 @@
       });
     }
 
+    // --- Guardado directo en carpeta elegida o fallback a descarga normal ---
+    async function saveBlobToDestination(blob, filename) {
+      if (savedDirHandle) {
+        const hasPerm = await ensureWritePermission(savedDirHandle, true);
+        if (hasPerm) {
+          const fileHandle = await savedDirHandle.getFileHandle(filename, { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          return;
+        }
+      }
+      // Respaldo estándar si no hay carpeta vinculada
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+    }
+
+    async function fetchBlob(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.blob();
+    }
+
     async function fetchAndDownloadTweet(tweetUrl) {
       const apiUrl = tweetUrl.replace(/^https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)/i, 'https://api.vxtwitter.com');
       const res = await fetch(apiUrl);
@@ -163,28 +291,25 @@
 
         if (m.type === 'video' || m.type === 'gif') {
           const filename = `X_${author}_${tweetId}_${i + 1}.mp4`;
+          let videoBlob = null;
           try {
-            // Intenta primero vía proxy CORS para conservar el nombre de archivo personalizado
-            const proxiedUrl = `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(mediaUrl)}`;
-            await downloadFileAsBlob(proxiedUrl, filename);
+            // Proxy CORS para obtener el Blob del MP4 y poder escribirlo en la carpeta nativa
+            const proxied = `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(mediaUrl)}`;
+            videoBlob = await fetchBlob(proxied);
           } catch (_) {
-            // Si el proxy falla, abre el MP4 directo para que Chrome lo descargue de forma nativa
-            const a = document.createElement('a');
-            a.href = mediaUrl;
-            a.download = filename;
-            a.target = '_blank';
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
+            const proxiedAlt = `https://corsproxy.io/?${encodeURIComponent(mediaUrl)}`;
+            videoBlob = await fetchBlob(proxiedAlt);
           }
+          await saveBlobToDestination(videoBlob, filename);
         } else if (m.type === 'image') {
           mediaUrl = mediaUrl.includes('?') ? mediaUrl : `${mediaUrl}?name=orig`;
           const ext = mediaUrl.includes('.png') ? 'png' : 'jpg';
           const filename = `X_${author}_${tweetId}_${i + 1}.${ext}`;
-          await downloadFileAsBlob(mediaUrl, filename);
+          const imgBlob = await fetchBlob(mediaUrl);
+          await saveBlobToDestination(imgBlob, filename);
         }
 
-        await new Promise(r => setTimeout(r, 450));
+        await new Promise(r => setTimeout(r, 300));
       }
 
       const updated = getQueue().map(item =>
@@ -198,7 +323,7 @@
       statusEl.textContent = `Descargando multimedia de ${tweetUrl}...`;
       try {
         const count = await fetchAndDownloadTweet(tweetUrl);
-        statusEl.textContent = `Listo: ${count} archivo(s) guardado(s). Marcado como descargado.`;
+        statusEl.textContent = `Listo: ${count} archivo(s) guardado(s).`;
       } catch (err) {
         statusEl.textContent = `Error en este post: ${err.message}`;
       }
@@ -207,6 +332,11 @@
     btnDownloadAll.addEventListener('click', async () => {
       const pending = getQueue().filter(i => !i.downloaded);
       if (!pending.length) return;
+
+      // Solicita/verifica permiso de carpeta antes de arrancar el lote
+      if (savedDirHandle) {
+        await ensureWritePermission(savedDirHandle, true);
+      }
 
       btnDownloadAll.disabled = true;
       let okCount = 0;
@@ -241,8 +371,10 @@
       statusEl.textContent = 'Se limpiaron los elementos ya descargados.';
     });
 
-    window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('DOMContentLoaded', async () => {
+      await initFolderState();
       renderQueue();
+
       const params = new URLSearchParams(window.location.search);
       const shared = params.get('url') || params.get('text') || params.get('title');
 
@@ -255,10 +387,8 @@
           toast.style.display = 'flex';
           statusEl.textContent = 'Enlace guardado en cola.';
 
-          // Intenta cerrar la PWA rápido para devolverte a X sin perder tu lugar
           setTimeout(() => {
             window.close();
-            // Si Android mantiene la ventana abierta, oculta el aviso tras 1s
             setTimeout(() => { toast.style.display = 'none'; }, 900);
           }, 350);
         }
