@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>X Cola Saver</title>
+  <link rel="manifest" href="./manifest.json">
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b0d10; color: #f1f1f1; padding: 16px; max-width: 620px; margin: auto; }
+    h2 { margin-top: 0; font-size: 20px; }
+    input[type="text"], button { padding: 11px 14px; border-radius: 8px; border: none; font-size: 14px; }
+    .row { display: flex; gap: 8px; margin-bottom: 12px; }
+    input[type="text"] { flex: 1; background: #1a1e24; color: #fff; }
+    button { background: #1d9bf0; color: #fff; font-weight: bold; cursor: pointer; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-all { width: 100%; background: #00ba7c; padding: 14px; font-size: 15px; margin-bottom: 12px; }
+    .btn-sec { background: #262b33; color: #ccc; font-size: 13px; padding: 8px 12px; }
+    .status { background: #15191f; padding: 12px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; border-left: 3px solid #1d9bf0; }
+    .quick-toast { display: none; position: fixed; inset: 0; background: rgba(11,13,16,0.96); z-index: 99; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 24px; }
+    .quick-toast h1 { color: #00ba7c; margin-bottom: 8px; font-size: 24px; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }
+    .item { background: #15191f; padding: 12px; border-radius: 8px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid #222730; }
+    .item.done { opacity: 0.72; border-color: #16382b; }
+    .item-info { overflow: hidden; flex: 1; }
+    .item-url { font-size: 12px; color: #8b949e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; margin-top: 4px; }
+    .badge { display: inline-block; font-size: 11px; font-weight: bold; padding: 2px 7px; border-radius: 99px; }
+    .badge-pending { background: #3b2d10; color: #f5b942; }
+    .badge-done { background: #0f3d2c; color: #00ba7c; }
+    .item-actions { display: flex; gap: 6px; }
+  </style>
+</head>
+<body>
+  <!-- Aviso rápido al compartir desde X -->
+  <div id="quickToast" class="quick-toast">
+    <h1>✓ Guardado en cola</h1>
+    <p id="toastSub" style="color:#aaa;">Volviendo a X...</p>
+  </div>
+
+  <h2>X Cola Saver</h2>
+  <div class="row">
+    <input type="text" id="urlInput" placeholder="Pega enlace de X / Twitter...">
+    <button id="btnAdd">Añadir</button>
+  </div>
+
+  <button id="btnDownloadAll" class="btn-all">Descargar pendientes (0)</button>
+  <div id="status" class="status">Listo. Comparte posts desde X para acumularlos aquí.</div>
+
+  <div class="toolbar">
+    <strong style="font-size:15px;">Cola de publicaciones (<span id="totalCount">0</span>)</strong>
+    <button id="btnClearDone" class="btn-sec">Limpiar ya descargados</button>
+  </div>
+  <div id="queueList"></div>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js');
+    }
+
+    const STORAGE_KEY = 'x_queue_v1';
+    const statusEl = document.getElementById('status');
+    const urlInput = document.getElementById('urlInput');
+    const queueListEl = document.getElementById('queueList');
+    const btnDownloadAll = document.getElementById('btnDownloadAll');
+    const totalCountEl = document.getElementById('totalCount');
+
+    function extractXUrl(raw) {
+      if (!raw) return null;
+      const match = raw.match(/https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/[^\s?]+/i);
+      return match ? match[0] : null;
+    }
+
+    function getQueue() {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    }
+
+    function saveQueue(list) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      renderQueue();
+    }
+
+    function addToQueue(rawText) {
+      const cleanUrl = extractXUrl(rawText);
+      if (!cleanUrl) return null;
+
+      const list = getQueue();
+      const exists = list.find(item => item.url === cleanUrl);
+      if (!exists) {
+        list.unshift({
+          url: cleanUrl,
+          author: '',
+          downloaded: false,
+          addedAt: new Date().toLocaleDateString()
+        });
+        saveQueue(list);
+      }
+      return cleanUrl;
+    }
+
+    function toggleDownloaded(url, state) {
+      const list = getQueue().map(item =>
+        item.url === url ? { ...item, downloaded: state } : item
+      );
+      saveQueue(list);
+    }
+
+    function removeItem(url) {
+      saveQueue(getQueue().filter(item => item.url !== url));
+    }
+
+    function renderQueue() {
+      const list = getQueue();
+      const pendingCount = list.filter(i => !i.downloaded).length;
+
+      totalCountEl.textContent = list.length;
+      btnDownloadAll.textContent = `Descargar pendientes (${pendingCount})`;
+      btnDownloadAll.disabled = pendingCount === 0;
+
+      if (!list.length) {
+        queueListEl.innerHTML = '<p style="color:#777;font-size:14px;">No hay enlaces en la cola.</p>';
+        return;
+      }
+
+      queueListEl.innerHTML = '';
+      list.forEach(item => {
+        const div = document.createElement('div');
+        div.className = `item ${item.downloaded ? 'done' : ''}`;
+        div.innerHTML = `
+          <div class="item-info">
+            <span class="badge ${item.downloaded ? 'badge-done' : 'badge-pending'}">
+              ${item.downloaded ? '✓ Esto ya se descargó' : 'Pendiente'}
+            </span>
+            ${item.author ? `<strong style="font-size:13px;margin-left:6px;">@${item.author}</strong>` : ''}
+            <span class="item-url">${item.url}</span>
+          </div>
+          <div class="item-actions">
+            <button class="btn-sec" onclick="downloadSingle('${item.url}')">
+              ${item.downloaded ? 'Re-bajar' : 'Bajar'}
+            </button>
+            <button class="btn-sec" onclick="removeItem('${item.url}')">✕</button>
+          </div>
+        `;
+        queueListEl.appendChild(div);
+      });
+    }
+
+    async function downloadFileAsBlob(fileUrl, filename) {
+      const res = await fetch(fileUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+    }
+
+    async function fetchAndDownloadTweet(tweetUrl) {
+      // Convierte x.com o twitter.com a api.vxtwitter.com
+      const apiUrl = tweetUrl.replace(/^https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)/i, 'https://api.vxtwitter.com');
+      const res = await fetch(apiUrl);
+      if (!res.ok) throw new Error('No se pudo consultar el tuit.');
+      const data = await res.json();
+
+      const mediaList = data.media_extended || [];
+      if (!mediaList.length) {
+        throw new Error('Este post no tiene fotos, videos ni GIFs.');
+      }
+
+      const author = data.user_screen_name || 'x_user';
+      const tweetId = data.tweetID || Date.now();
+
+      for (let i = 0; i < mediaList.length; i++) {
+        const m = mediaList[i];
+        let mediaUrl = m.url;
+        let ext = 'jpg';
+
+        if (m.type === 'video' || m.type === 'gif') {
+          ext = 'mp4';
+        } else if (m.type === 'image') {
+          // Fuerza calidad original en imágenes de X
+          mediaUrl = mediaUrl.includes('?') ? mediaUrl : `${mediaUrl}?name=orig`;
+          ext = mediaUrl.includes('.png') ? 'png' : 'jpg';
+        }
+
+        const filename = `X_${author}_${tweetId}_${i + 1}.${ext}`;
+        await downloadFileAsBlob(mediaUrl, filename);
+        await new Promise(r => setTimeout(r, 350));
+      }
+
+      // Guarda autor y marca como ya descargado
+      const updated = getQueue().map(item =>
+        item.url === tweetUrl ? { ...item, author, downloaded: true } : item
+      );
+      saveQueue(updated);
+      return mediaList.length;
+    }
+
+    async function downloadSingle(tweetUrl) {
+      statusEl.textContent = `Descargando multimedia de ${tweetUrl}...`;
+      try {
+        const count = await fetchAndDownloadTweet(tweetUrl);
+        statusEl.textContent = `Listo: ${count} archivo(s) guardado(s). Marcado como descargado.`;
+      } catch (err) {
+        statusEl.textContent = `Error en este post: ${err.message}`;
+      }
+    }
+
+    btnDownloadAll.addEventListener('click', async () => {
+      const pending = getQueue().filter(i => !i.downloaded);
+      if (!pending.length) return;
+
+      btnDownloadAll.disabled = true;
+      let okCount = 0;
+
+      for (let i = 0; i < pending.length; i++) {
+        statusEl.textContent = `Procesando post ${i + 1} de ${pending.length}...`;
+        try {
+          await fetchAndDownloadTweet(pending[i].url);
+          okCount++;
+        } catch (err) {
+          statusEl.textContent = `Saltado (${err.message}): ${pending[i].url}`;
+          await new Promise(r => setTimeout(r, 900));
+        }
+      }
+
+      statusEl.textContent = `Lote terminado: ${okCount} de ${pending.length} publicaciones descargadas.`;
+      renderQueue();
+    });
+
+    document.getElementById('btnAdd').addEventListener('click', () => {
+      const added = addToQueue(urlInput.value);
+      if (!added) {
+        statusEl.textContent = 'Enlace de X / Twitter no válido.';
+        return;
+      }
+      urlInput.value = '';
+      statusEl.textContent = 'Enlace añadido a la cola como Pendiente.';
+    });
+
+    document.getElementById('btnClearDone').addEventListener('click', () => {
+      saveQueue(getQueue().filter(i => !i.downloaded));
+      statusEl.textContent = 'Se limpiaron los elementos ya descargados.';
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      renderQueue();
+      const params = new URLSearchParams(window.location.search);
+      const shared = params.get('url') || params.get('text') || params.get('title');
+
+      if (shared) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        const saved = addToQueue(shared);
+
+        if (saved) {
+          const toast = document.getElementById('quickToast');
+          toast.style.display = 'flex';
+          statusEl.textContent = 'Enlace guardado en cola.';
+
+          // Intenta cerrar la PWA rápido para devolverte a X sin perder tu lugar
+          setTimeout(() => {
+            window.close();
+            // Si Android mantiene la ventana abierta, oculta el aviso tras 1s
+            setTimeout(() => { toast.style.display = 'none'; }, 900);
+          }, 350);
+        }
+      }
+    });
+  </script>
+</body>
+</html>
