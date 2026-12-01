@@ -143,22 +143,7 @@
       });
     }
 
-    async function downloadFileAsBlob(fileUrl, filename) {
-      const res = await fetch(fileUrl);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(blobUrl);
-    }
-
     async function fetchAndDownloadTweet(tweetUrl) {
-      // Convierte x.com o twitter.com a api.vxtwitter.com
       const apiUrl = tweetUrl.replace(/^https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)/i, 'https://api.vxtwitter.com');
       const res = await fetch(apiUrl);
       if (!res.ok) throw new Error('No se pudo consultar el tuit.');
@@ -175,22 +160,33 @@
       for (let i = 0; i < mediaList.length; i++) {
         const m = mediaList[i];
         let mediaUrl = m.url;
-        let ext = 'jpg';
 
         if (m.type === 'video' || m.type === 'gif') {
-          ext = 'mp4';
+          const filename = `X_${author}_${tweetId}_${i + 1}.mp4`;
+          try {
+            // Intenta primero vía proxy CORS para conservar el nombre de archivo personalizado
+            const proxiedUrl = `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(mediaUrl)}`;
+            await downloadFileAsBlob(proxiedUrl, filename);
+          } catch (_) {
+            // Si el proxy falla, abre el MP4 directo para que Chrome lo descargue de forma nativa
+            const a = document.createElement('a');
+            a.href = mediaUrl;
+            a.download = filename;
+            a.target = '_blank';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          }
         } else if (m.type === 'image') {
-          // Fuerza calidad original en imágenes de X
           mediaUrl = mediaUrl.includes('?') ? mediaUrl : `${mediaUrl}?name=orig`;
-          ext = mediaUrl.includes('.png') ? 'png' : 'jpg';
+          const ext = mediaUrl.includes('.png') ? 'png' : 'jpg';
+          const filename = `X_${author}_${tweetId}_${i + 1}.${ext}`;
+          await downloadFileAsBlob(mediaUrl, filename);
         }
 
-        const filename = `X_${author}_${tweetId}_${i + 1}.${ext}`;
-        await downloadFileAsBlob(mediaUrl, filename);
-        await new Promise(r => setTimeout(r, 350));
+        await new Promise(r => setTimeout(r, 450));
       }
 
-      // Guarda autor y marca como ya descargado
       const updated = getQueue().map(item =>
         item.url === tweetUrl ? { ...item, author, downloaded: true } : item
       );
